@@ -11,8 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
-import org.springframework.util.InvalidMediaTypeException;
 
 import com.uoquo.utils.CurrentUser;
 import com.uoquo.web.ReturnData;
