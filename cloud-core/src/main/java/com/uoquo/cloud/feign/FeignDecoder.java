@@ -6,16 +6,14 @@
 package com.uoquo.cloud.feign;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.ObjectOutputStream;
+import java.lang.reflect.Array;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -28,19 +26,14 @@ import org.springframework.cloud.openfeign.support.SpringDecoder;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.util.StreamUtils;
 import org.springframework.web.client.HttpMessageConverterExtractor;
 
-import com.uoquo.utils.CurrentUser;
 import com.uoquo.utils.StringUtil;
 import com.uoquo.utils.json.JsonUtil;
 import com.uoquo.utils.json.TypeToken;
 import com.uoquo.web.ReturnData;
-import com.uoquo.web.SystemReturnCode;
-import com.uoquo.web.exception.AbstractBaseException;
-import com.uoquo.web.exception.RemoteServiceException;
 
 import feign.FeignException;
 import feign.Response;
@@ -48,7 +41,14 @@ import feign.codec.DecodeException;
 
 /**
  * 描述：feign接收数据后的解码器. <br>
- * 背景：需优先拦截服务提供者返回的是否是异常信息，不是异常信息才走spring的解码器. <br>
+ * 处理顺序：
+ * <ol>
+ *   <li>流式响应（二进制、文件）：直接返回字节数组、输入流或 Resource；</li>
+ *   <li>空响应：基本类型返回默认值，其他类型返回 null；</li>
+ *   <li>{@link ReturnData} 格式：成功则返回 data，失败则抛出远程服务异常；</li>
+ *   <li>其他：降级为 Spring 的 HttpMessageConverter 处理.</li>
+ * </ol>
+ * 响应体只读取一次，第 4 步直接使用同一份字节，不再经过字符串转换.<br>
  * 日期：2018-01-24 17:18 <br>
  * 变更：
  * <pre>
@@ -57,15 +57,16 @@ import feign.codec.DecodeException;
  * 1.0          2018-01-24     xuhz.           创建
  * </pre>
  * @since   JDK 1.8
- * @version 1.0
+ * @version 2.0
  * @author  uoquo team
  */
 public class FeignDecoder extends SpringDecoder {
-    private final Logger log = LoggerFactory.getLogger(this.getClass());
-    
-    private final ObjectFactory<HttpMessageConverters> messageConverters;
+    private static final Logger log = LoggerFactory.getLogger(FeignDecoder.class);
 
-    private static final ConcurrentHashMap<String, Type> classTypeCache = new ConcurrentHashMap<>(100, 0.75F, 1);
+    /** 数据类型 -> ReturnData&lt;数据类型&gt;，避免重复构造 */
+    private static final Map<Type, Type> RETURN_DATA_TYPES = new ConcurrentHashMap<>();
+
+    private final ObjectFactory<HttpMessageConverters> messageConverters;
 
     public FeignDecoder(ObjectFactory<HttpMessageConverters> messageConverters) {
         super(messageConverters);
@@ -74,106 +75,96 @@ public class FeignDecoder extends SpringDecoder {
 
     @Override
     public Object decode(final Response response, Type type) throws IOException, FeignException {
-        // 1. 若为流式响应，则直接返回原始内容
-        if (isStreamResponse(response)) {
+        // 1. 流式响应：直接返回原始内容
+        if (FeignSupport.isStreamResponse(response)) {
             return handleStreamResponse(response, type);
         }
-        // TODO 需要测试接口返回错误时，void 类型的方法是否正常
-        // 2. 获取响应体并记录耗时
-        long bgn = System.currentTimeMillis();
-        String responseText = getResponse(response);
-        if (log.isDebugEnabled()) {
-            long end = System.currentTimeMillis();
-            String mesg = String.format("get response time=%.3fs, body:%s", (end - bgn) / 1_000F, responseText);
-            log.debug(mesg);
+        // 2. 读取响应体（只读一次）
+        byte[] bytes = FeignSupport.readBody(response);
+        String text = new String(bytes, FeignSupport.charset(response));
+        if (StringUtil.isNull(text)) {
+            return emptyValue(type);
         }
-        // 3. 空响应处理
-        if (StringUtil.isNull(responseText)) {
+        // 3. 自定义 ReturnData 格式
+        ReturnData<?> data = parseReturnData(response, text, type);
+        if (data != null) {
+            if (!FeignSupport.isSuccess(data)) {
+                throw FeignSupport.toRemoteException(data);
+            }
+            return data.getData();
+        }
+        // 4. 降级为 Spring HttpMessageConverter 处理（使用同一份字节）
+        return decodeBySpring(response, bytes, type);
+    }
+
+    /**
+     * 按 ReturnData 格式解析；解析失败（非 ReturnData 格式、数据类型不匹配等）返回 null.
+     */
+    private ReturnData<?> parseReturnData(Response response, String text, Type type) {
+        try {
+            Type respType = RETURN_DATA_TYPES.computeIfAbsent(type, t -> TypeToken.getParameterized(ReturnData.class, t).getType());
+            ReturnData<?> data;
+            // Feign 接收响应时跳过加解密，微服务间传递原始值
+            try (FeignSupport.RawScope ignored = FeignSupport.rawScope()) {
+                data = JsonUtil.deserialize(text, respType);
+            }
+            return data;
+        } catch (RuntimeException e) {
+            log.warn("feign decode parse json error. Request: {}, Response: {}", describe(response), FeignSupport.truncate(text, FeignSupport.LOG_BODY_MAX), e);
             return null;
         }
-        // 4. 尝试解析为自定义ReturnData格式
-        try {
-            bgn = System.currentTimeMillis();
-            // 需将type缓存，否则有OOM风险!!
-//            Type respType = TypeToken.getParameterized(ReturnData.class, type).getType();
-            Type respType = classTypeCache.computeIfAbsent(type.getTypeName(), k ->
-                    TypeToken.getParameterized(ReturnData.class, type).getType()
-            );
-            // Feign 接收响应时跳过加解密，微服务间传递原始值
-            boolean prevFeignRequest = CurrentUser.isFeignRequest();
-            CurrentUser.setFeignRequest(true);
-            ReturnData<?> data;
-            try {
-                data = JsonUtil.deserialize(responseText, respType);
-            } finally {
-                CurrentUser.setFeignRequest(prevFeignRequest);
-            }
-            if (log.isDebugEnabled()) {
-                long end = System.currentTimeMillis();
-                String mesg = String.format("parse json time=%.3fs", (end - bgn) / 1_000F);
-                log.debug(mesg);
-            }
-            checkException(data);
-            return data.getData();
-        } catch (AbstractBaseException e) {
-            throw e;
-        } catch (Exception e) {
-            // 一般是json解析错误，降级为Spring默认处理
-            log.warn("feign decode parse json error. Request: {} {}, Response: {}", response.request().httpMethod(), response.request().url(), responseText, e);
-        }
-        // 5. 降级为Spring HttpMessageConverter处理
-        if (type instanceof Class || type instanceof ParameterizedType || type instanceof WildcardType) {
-            HttpMessageConverterExtractor<?> extractor = new HttpMessageConverterExtractor<>(type, this.messageConverters.getObject().getConverters());
-            // 将输入流替换为字符串
-            return extractor.extractData(new FeignResponseAdapter<>(response, responseText));
-        }
-        // 6. 不支持的类型
-        throw new DecodeException(500,
-                "The response type[" + type + "] is not an instance of Class or ParameterizedType. Request: " + response.request(),
-                response.request());
     }
 
     /**
-     * 判断是否流响应
+     * 降级为 Spring 的 HttpMessageConverter 处理.
      */
-    private boolean isStreamResponse(Response response) {
-        // 获取Content-Type头（忽略大小写）
-        Collection<String> contentTypes = response.headers().get("Content-Type");
-        if (contentTypes == null || contentTypes.isEmpty()) {
-            return false;
+    private Object decodeBySpring(Response response, byte[] bytes, Type type) throws IOException {
+        if (!(type instanceof Class || type instanceof ParameterizedType || type instanceof WildcardType)) {
+            throw new DecodeException(500,
+                    "The response type[" + type + "] is not an instance of Class or ParameterizedType. Request: " + response.request(),
+                    response.request());
         }
-        String contentType = contentTypes.iterator().next().toLowerCase();
-        // 判断是否为流式类型：二进制流、文件类型（pdf/png等）或自定义标记
-        return contentType.contains("application/octet-stream")
-                || contentType.contains("binary")
-                || contentType.matches("application/(pdf|zip|excel)|image/.*|video/.*") // 常见文件类型
-                || response.headers().containsKey("X-Stream"); // 自定义头标记流式响应
+        try (FeignSupport.RawScope ignored = FeignSupport.rawScope()) {
+            HttpMessageConverterExtractor<?> extractor = new HttpMessageConverterExtractor<>(type, messageConverters.getObject().getConverters());
+            return extractor.extractData(new BufferedResponse(response, bytes));
+        }
     }
 
     /**
-     * 实现流式响应处理逻辑
+     * 空响应：基本类型返回默认值（如 false、0），其他类型返回 null.
+     */
+    private static Object emptyValue(Type type) {
+        if (type instanceof Class<?> clazz && clazz.isPrimitive() && clazz != void.class) {
+            return Array.get(Array.newInstance(clazz, 1), 0);
+        }
+        return null;
+    }
+
+    /**
+     * 实现流式响应处理逻辑.
      */
     private Object handleStreamResponse(Response response, Type type) throws IOException {
         Response.Body body = response.body();
         if (body == null) {
-            log.warn("Stream response body is null. Request: {}", response.request());
+            log.warn("Stream response body is null. Request: {}", describe(response));
             return null;
         }
-
         // 根据目标类型返回不同结果（支持byte[]、InputStream、Resource）
         if (type instanceof Class<?> targetClass) {
             if (byte[].class.equals(targetClass)) {
-                // 返回字节数组（一次性读取，适合小文件）
-                return body.asInputStream().readAllBytes();
-            } else if (InputStream.class.isAssignableFrom(targetClass)) {
-                // 返回输入流（需调用方自行关闭，适合大文件）
-                return body.asInputStream();
-            } else if (Resource.class.isAssignableFrom(targetClass)) {
-                // 返回Spring Resource（自动管理流关闭）
-                return new InputStreamResource(body.asInputStream());
+                // 一次性读取（适合小文件），读取后关闭响应体
+                try (Response.Body closeable = body; InputStream in = body.asInputStream()) {
+                    return in.readAllBytes();
+                }
+            }
+            if (InputStream.class.isAssignableFrom(targetClass)) {
+                // 调用方关闭输入流时，同时关闭响应体（归还连接）
+                return closeWith(body, body.asInputStream());
+            }
+            if (Resource.class.isAssignableFrom(targetClass)) {
+                return new InputStreamResource(closeWith(body, body.asInputStream()));
             }
         }
-
         // 不支持的流式目标类型
         throw new DecodeException(415,
                 "Unsupported stream response type: " + type + ". Request: " + response.request(),
@@ -181,100 +172,67 @@ public class FeignDecoder extends SpringDecoder {
     }
 
     /**
-     * 获取响应内容.
-     * @param response 响应对象
-     * @return 响应内容
-     * @throws IOException 数据流异常
+     * 包装输入流：关闭输入流时同时关闭响应体.
      */
-    private String getResponse(Response response) throws IOException {
-        if (response.body() == null) {
-            return null;
-        }
-        try (InputStream is = response.body().asInputStream()) {
-            String str = StreamUtils.copyToString(is, StandardCharsets.UTF_8);
-            return StringUtil.isNull(str) ? null : str;
-        }
+    private static InputStream closeWith(Response.Body body, InputStream in) {
+        return new FilterInputStream(in) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    body.close();
+                }
+            }
+        };
     }
-    
-    /**
-     * 异常检测.
-     * @param data 响应信息
-     * @throws AbstractBaseException 异常信息
-     */
-    private void checkException(ReturnData<?> data) throws AbstractBaseException {
-        if (SystemReturnCode.SUCCESS.getCode().equals(data.getStatus())) {
-            return;
-        }
-        RemoteServiceException error = new RemoteServiceException();
-        error.setStatus(data.getStatus());
-        error.setCode(data.getCode());
-        error.setLevel(data.getLevel());
-        error.setMesg(data.getMessage());
-        if (data.getData() != null) {
-            error.setTrace(data.getData().toString());
-        }
-        throw error;
+
+    private static String describe(Response response) {
+        return response.request() == null ? "" : response.request().httpMethod() + " " + response.request().url();
     }
 
     /**
-     * 仿照SpringDecoder.FeignResponseAdapter的处理逻辑.<br>
-     * 只是将getBody()获取内容流的部分做了修改
+     * 已读取到内存中的响应：供 Spring 的 HttpMessageConverter 使用，避免再次读取与字符串转换.
      */
-    private class FeignResponseAdapter<T> implements ClientHttpResponse {
+    private static final class BufferedResponse implements ClientHttpResponse {
 
         private final Response response;
-        private final T responseText;
+        private final byte[] body;
 
-        private FeignResponseAdapter(Response response, T str) {
+        private BufferedResponse(Response response, byte[] body) {
             this.response = response;
-            this.responseText = str;
+            this.body = body;
         }
 
         @NonNull
         @Override
-        public HttpStatus getStatusCode() throws IOException {
-            return HttpStatus.valueOf(this.response.status());
+        public HttpStatusCode getStatusCode() {
+            return HttpStatusCode.valueOf(response.status());
         }
 
         @NonNull
         @Override
-        public String getStatusText() throws IOException {
-            return this.response.reason();
+        public String getStatusText() {
+            return response.reason() == null ? "" : response.reason();
         }
 
         @Override
         public void close() {
-            // 不做任何处理，流已经关闭
+            // 内容已在内存中，无需处理
         }
-        
-        /**
-         * 将原来response.body().asInputStream()更换为从字符串字节流.
-         */
+
         @NonNull
         @Override
-        public InputStream getBody() throws IOException {
-            // 将对象作为输入流
-            ByteArrayOutputStream bout = new ByteArrayOutputStream();
-            if (this.responseText instanceof String) {
-                bout.writeBytes(((String) this.responseText).getBytes(this.response.charset()));
-            } else {
-                // ObjectOutputStream.writeStreamHeader 会添加4字节头信息
-                ObjectOutputStream out = new ObjectOutputStream(bout);
-                out.writeObject(this.responseText);
-                out.close();
-            }
-            return new ByteArrayInputStream(bout.toByteArray());
+        public InputStream getBody() {
+            return new ByteArrayInputStream(body);
         }
 
         @NonNull
         @Override
         public HttpHeaders getHeaders() {
-            HttpHeaders httpHeaders = new HttpHeaders();
-            for (Map.Entry<String, Collection<String>> entry : this.response.headers().entrySet()) {
-                httpHeaders.put(entry.getKey(), new ArrayList<>(entry.getValue()));
-            }
-            return httpHeaders;
+            HttpHeaders headers = new HttpHeaders();
+            response.headers().forEach((name, values) -> headers.put(name, new ArrayList<>(values)));
+            return headers;
         }
-
     }
 }

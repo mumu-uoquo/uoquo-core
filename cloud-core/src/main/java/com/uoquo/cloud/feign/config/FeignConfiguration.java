@@ -62,19 +62,22 @@ public class FeignConfiguration implements FeignFormatterRegistrar {
     }
 
     /**
-     * feign日志级别.<br>
-     * 由application.yml配置文件管理<br>
+     * feign日志级别：按 debug 模式切换.<br>
+     * 判断条件：{@code feign.Logger} 或本类的日志级别为 DEBUG（二者继承根级别，全局或单独开启 DEBUG 都生效）。<br>
      * <pre>
-     * NONE   ：无记录（DEFAULT）。
-     * BASIC  ：只记录请求方法和URL以及响应状态代码和执行时间。
-     * HEADERS：记录基本信息以及请求和响应标头。
-     * FULL   ：记录请求和响应的头文件，正文和元数据。
+     * FULL ：debug 模式，记录请求和响应的头文件、正文和元数据（含签名、token，仅排查问题时开启）。
+     * BASIC：非 debug 模式，只记录请求方法和URL以及响应状态代码和执行时间。
      * </pre>
+     * 注意：级别在 Feign 子容器创建时确定，运行中调整日志级别需要重启应用才会生效。
      */
     @Bean  
-    Logger.Level feignLoggerLevel() {
-        log.debug("Feign 加载BEAN：Logger.Level.FULL");
-        return Logger.Level.FULL;
+    public Logger.Level feignLoggerLevel() {
+        // debug 模式：FULL，记录请求头和请求/响应体（含签名、token，仅排查问题时使用）
+        // 非 debug 模式：BASIC，只记录请求方法、URL、状态码和耗时
+        boolean debug = LoggerFactory.getLogger(Logger.class).isDebugEnabled() || log.isDebugEnabled();
+        Logger.Level level = debug ? Logger.Level.FULL : Logger.Level.BASIC;
+        log.debug("Feign 加载BEAN：Logger.Level.{}", level);
+        return level;
     }
     
     /**
@@ -105,9 +108,9 @@ public class FeignConfiguration implements FeignFormatterRegistrar {
      * @return error解码器
      */
     @Bean
-    public ErrorDecoder feignErrorDecoder(Decoder decoder) {
+    public ErrorDecoder feignErrorDecoder() {
         log.debug("Feign 加载BEAN：FeignErrorDecoder");
-        return new FeignErrorDecoder(decoder);
+        return new FeignErrorDecoder();
     }
     
     // FeignHeaderInterceptor 已移到 CloudConfig（自动配置）中注册，此处不再注册 RequestInterceptor：
