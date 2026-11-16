@@ -5,6 +5,7 @@
 package com.uoquo.cloud;
 
 import com.uoquo.cloud.events.RemoteEventListenerFactory;
+import com.uoquo.cloud.feign.FeignHeaderInterceptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.cloud.bus.ServiceMatcher;
 import com.uoquo.cloud.interceptor.CheckLogin4GatewayInterceptor;
@@ -73,6 +74,17 @@ public class CloudConfig {
     public IgnoreAuthRegister ignoreAuthRegister() {
         log.debug("加载BEAN：IgnoreAuthRegister");
         return new IgnoreAuthRegister();
+    }
+
+    /**
+     * Feign 请求头拦截器（全局只注册一个）.<br>
+     * 放在自动配置中并使用 ConditionalOnMissingBean：应用自定义了 FeignHeaderInterceptor（如子类）时，以应用的为准。
+     */
+    @Bean
+    @ConditionalOnMissingBean(FeignHeaderInterceptor.class)
+    public FeignHeaderInterceptor feignHeaderInterceptor() {
+        log.debug("加载BEAN：FeignHeaderInterceptor");
+        return new FeignHeaderInterceptor();
     }
 
     /* ******************* interceptor ******************* */

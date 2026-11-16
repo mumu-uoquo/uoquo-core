@@ -5,6 +5,9 @@
 package com.uoquo.web.events;
 
 import com.uoquo.utils.CurrentUser;
+import com.uoquo.utils.StringUtil;
+import com.uoquo.utils.spring.RedisUtil;
+import com.uoquo.web.BaseCacheKey;
 
 /**
  * 监听器执行时的用户上下文处理：用事件中携带的发起人信息填充 {@link CurrentUser}，执行结束后恢复。
@@ -93,7 +96,11 @@ public final class EventContext {
         }
         CurrentUser.setToken(event.getToken());
         CurrentUser.setTraceId(event.getTraceId());
-        CurrentUser.setAppkey(event.getAppKey());
+        // appkey 与 secret 必须成对设置：只设置 appkey 时，监听器中 Feign 调用的签名会因 secret 为空而失败
+        String appKey = event.getAppKey();
+        CurrentUser.setAppkey(appKey);
+        CurrentUser.setAppSecret(StringUtil.isNull(appKey) ? null
+                : RedisUtil.getLocalCache(BaseCacheKey.APPKEY_SECRET_PREFIX + appKey, String.class));
         CurrentUser.setDeviceId(event.getAppDeviceId());
         CurrentUser.setAppVersion(event.getAppVersion());
         CurrentUser.setClientIp(event.getAppIp());

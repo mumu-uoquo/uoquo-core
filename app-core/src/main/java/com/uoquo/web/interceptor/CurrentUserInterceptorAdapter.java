@@ -73,8 +73,9 @@ public abstract class CurrentUserInterceptorAdapter  implements HandlerIntercept
      */
     protected void completionCurrentUser(HttpServletRequest request) {
         // 1. app信息
-        // appkey
+        // appkey 与 secret 成对设置：先获取 secret，获取失败（抛出异常）时不会留下只有 appkey、没有 secret 的线程状态
         String appkey = WebUtil.getHeader(CurrentUser.APPID, request);
+        String appSecret = getAppSecret(appkey);
         if (StringUtil.notNull(appkey)) {
             CurrentUser.setAppkey(appkey);
         }
@@ -88,8 +89,7 @@ public abstract class CurrentUserInterceptorAdapter  implements HandlerIntercept
         if (StringUtil.notNull(appVersion)) {
             CurrentUser.setAppVersion(appVersion);
         }
-        // secret
-        String appSecret  = getAppSecret(CurrentUser.getAppkey());
+        // secret（已在上方获取）
         CurrentUser.setAppSecret(appSecret);
         // globalSecret
         String globalSecret = getGlobalSecret();

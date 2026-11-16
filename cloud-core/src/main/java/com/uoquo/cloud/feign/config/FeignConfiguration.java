@@ -10,8 +10,6 @@ import java.util.List;
 
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.SearchStrategy;
 import org.springframework.boot.autoconfigure.http.HttpMessageConverters;
 import org.springframework.cloud.openfeign.AnnotatedParameterProcessor;
 import org.springframework.cloud.openfeign.FeignFormatterRegistrar;
@@ -27,18 +25,15 @@ import org.springframework.format.FormatterRegistry;
 import com.uoquo.cloud.feign.FeignDecoder;
 import com.uoquo.cloud.feign.FeignEncoder;
 import com.uoquo.cloud.feign.FeignErrorDecoder;
-import com.uoquo.cloud.feign.FeignHeaderInterceptor;
 import com.uoquo.cloud.feign.converter.MapFormHttpMessageConverter;
 import com.uoquo.cloud.feign.processor.DateFormatter;
 
 import feign.Contract;
 import feign.Logger;
-import feign.RequestInterceptor;
 import feign.codec.Decoder;
 import feign.codec.Encoder;
 import feign.codec.ErrorDecoder;
 import feign.form.spring.SpringFormEncoder;
-import jakarta.annotation.Nullable;
 
 /**
  * 描述：自定义feign相关配置，方便spring加载. <br>
@@ -115,17 +110,8 @@ public class FeignConfiguration implements FeignFormatterRegistrar {
         return new FeignErrorDecoder(decoder);
     }
     
-    @Bean
-    @ConditionalOnMissingBean(value = FeignHeaderInterceptor.class, search = SearchStrategy.CURRENT)
-    public RequestInterceptor headerInterceptor(@Nullable FeignHeaderInterceptor headerInterceptor) {
-        // 因为 ConditionalOnMissingBean 没生效，所以采用参数的方式来依赖已有Bean
-        if (headerInterceptor != null) {
-            log.debug("Feign 沿用BEAN：{}", headerInterceptor);
-            return headerInterceptor;
-        }
-        log.debug("Feign 加载BEAN：FeignHeaderInterceptor");
-        return new FeignHeaderInterceptor();
-    }
+    // FeignHeaderInterceptor 已移到 CloudConfig（自动配置）中注册，此处不再注册 RequestInterceptor：
+    // Feign 子容器会同时收集父容器和子容器中的 RequestInterceptor，两处注册会导致同一个拦截器被执行两次
     
     /*
     @Bean

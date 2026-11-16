@@ -10,7 +10,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectOutputStream;
+import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,7 +31,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.util.StreamUtils;
-import org.springframework.util.TypeUtils;
 import org.springframework.web.client.HttpMessageConverterExtractor;
 
 import com.uoquo.utils.CurrentUser;
@@ -121,8 +122,7 @@ public class FeignDecoder extends SpringDecoder {
             log.warn("feign decode parse json error. Request: {} {}, Response: {}", response.request().httpMethod(), response.request().url(), responseText, e);
         }
         // 5. 降级为Spring HttpMessageConverter处理
-        if (TypeUtils.isAssignable(type, Object.class)) {
-//        if (type instanceof Class || type instanceof ParameterizedType || type instanceof WildcardType) {
+        if (type instanceof Class || type instanceof ParameterizedType || type instanceof WildcardType) {
             HttpMessageConverterExtractor<?> extractor = new HttpMessageConverterExtractor<>(type, this.messageConverters.getObject().getConverters());
             // 将输入流替换为字符串
             return extractor.extractData(new FeignResponseAdapter<>(response, responseText));
