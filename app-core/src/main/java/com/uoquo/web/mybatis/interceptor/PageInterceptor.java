@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Field;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * 分页拦截器<br/>
@@ -47,6 +48,11 @@ public class PageInterceptor implements Interceptor {
     private static final List<ResultMapping> EMPTY_RESULT_MAPPING = Collections.emptyList();
 
     /**
+     * 需要用子查询统计总数的关键字
+     */
+    private static final Pattern SUBQUERY_COUNT_PATTERN = Pattern.compile("(?i)\\b(group\\s+by|having|distinct)\\b");
+
+    /**
      * additionalParameters 字段缓存（BoundSql 中的私有字段）
      */
     private static final Field ADDITIONAL_PARAMETERS_FIELD;
@@ -59,6 +65,11 @@ public class PageInterceptor implements Interceptor {
             throw new RuntimeException("无法获取 BoundSql.additionalParameters 字段", e);
         }
     }
+
+    /**
+     * 游标分页要求 SQL 包含 ORDER BY
+     */
+    private static final Pattern ORDER_BY_PATTERN = Pattern.compile("(?i)\\border\\s+by\\b");
 
     private volatile Dialect dialect;
 
@@ -86,6 +97,10 @@ public class PageInterceptor implements Interceptor {
                 if (rowBounds == null
                         || (rowBounds.getLimit() == RowBounds.NO_ROW_LIMIT && rowBounds.getOffset() == RowBounds.NO_ROW_OFFSET)) {
                     return executeWithoutPage(invocation, args, bgn);
+                }
+                // limit 为 0 或负数时 MyBatis 原生语义是不返回任何行，这里直接返回空结果，避免后面按 limit 做除法
+                if (rowBounds.getLimit() <= 0) {
+                    return new ArrayList<>();
                 }
                 // 将 RowBounds 转换为 page
                 int pageSize = rowBounds.getLimit();
@@ -128,6 +143,10 @@ public class PageInterceptor implements Interceptor {
      * 分页查询处理
      */
     private Object processIntercept(PageList<?> page, Executor executor, final Object[] args) throws SQLException {
+        // 方言无法识别（如非 MySQL/Oracle 数据源）时给出明确提示，避免出现空指针
+        if (dialect == null) {
+            throw new IllegalStateException("无法识别分页数据库方言，目前仅支持 MySQL 和 Oracle");
+        }
         MappedStatement ms = (MappedStatement) args[0];
         Object parameter = args[1];
         RowBounds rowBounds = (RowBounds) args[2];
@@ -144,11 +163,15 @@ public class PageInterceptor implements Interceptor {
         }
 
         Configuration configuration = ms.getConfiguration();
+        // 游标分页没有排序时，翻页结果不可靠，直接报错
+        if (page.isCursor() && !ORDER_BY_PATTERN.matcher(boundSql.getSql()).find()) {
+            throw new IllegalStateException("游标分页的 SQL 必须包含 ORDER BY（排序字段需唯一）: " + ms.getId());
+        }
         Map<String, Object> additionalParameters = getAdditionalParameters(boundSql);
 
         // 执行 count 查询
         if (page.isCount()) {
-            long count = executeCount(ms, parameter, boundSql, configuration, additionalParameters, executor, resultHandler);
+            long count = executeCount(ms, parameter, boundSql, configuration, additionalParameters, executor);
             page.setTotal(count);
         }
 
@@ -167,7 +190,7 @@ public class PageInterceptor implements Interceptor {
      */
     private long executeCount(MappedStatement ms, Object parameter, BoundSql boundSql,
                               Configuration configuration, Map<String, Object> additionalParameters,
-                              Executor executor, ResultHandler<?> resultHandler) throws SQLException {
+                              Executor executor) throws SQLException {
         String countMsId = ms.getId() + "-COUNT_SIZE";
         String countSql = buildCountSql(boundSql.getSql());
 
@@ -181,7 +204,8 @@ public class PageInterceptor implements Interceptor {
         MappedStatement countMs = msBuilder.build();
 
         CacheKey countCacheKey = executor.createCacheKey(countMs, parameter, RowBounds.DEFAULT, countBoundSql);
-        List<?> countResult = executor.query(countMs, parameter, RowBounds.DEFAULT, resultHandler, countCacheKey, countBoundSql);
+        // count 查询必须返回结果集，因此不能把调用方的 ResultHandler 传进来（否则结果会被回调吞掉）
+        List<?> countResult = executor.query(countMs, parameter, RowBounds.DEFAULT, null, countCacheKey, countBoundSql);
         return (Long) countResult.getFirst();
     }
 
@@ -208,7 +232,7 @@ public class PageInterceptor implements Interceptor {
 
     /**
      * 构建 COUNT SQL<br/>
-     * 使用 JSQLParser 解析 SQL，去除排序分组后替换查询列为 COUNT(1)
+     * 使用 JSQLParser 解析 SQL，去除排序后替换查询列为 COUNT(1)；含分组、HAVING、DISTINCT 时包装为子查询
      */
     private String buildCountSql(String sql) {
         try {
@@ -219,18 +243,18 @@ public class PageInterceptor implements Interceptor {
                 return "SELECT COUNT(1) FROM (" + sql + ") mybatis_count_table";
             }
 
-            // 去除排序、分组等
-            ps.setGroupByElement(null);
+            // 分组、HAVING、DISTINCT 统计的是分组/去重后的行数，不能直接替换成 COUNT(1)，必须保留原查询并包装为子查询
+            boolean needWrap = needSubqueryCount(sql);
+
+            // 去除排序、截取等
             ps.setOrderByElements(null);
-            ps.setHaving(null);
             ps.setTop(null);
             ps.setLimit(null);
 
-            if (ps.getDistinct() != null) {
+            if (needWrap) {
                 return "SELECT COUNT(1) FROM (" + deParserSql(select) + ") mybatis_count_table";
             }
-
-            // 替换查询列为 COUNT(1)
+            // 无分组、无去重：替换查询列为 COUNT(1)
             SelectItem<Column> countItem = new SelectItem<>();
             countItem.setExpression(new Column("COUNT(1)"));
             ps.setSelectItems(Collections.singletonList(countItem));
@@ -240,6 +264,14 @@ public class PageInterceptor implements Interceptor {
             log.warn("SQL解析失败，使用简版count: <{}>", sql, e);
             return fallbackBuildCountSql(sql);
         }
+    }
+
+    /**
+     * 判断 COUNT 是否必须通过子查询实现（含 GROUP BY、HAVING、DISTINCT）.<br>
+     * 这里用文本匹配，偏保守：子查询中出现的关键字也会触发包装，结果仍然正确，只是稍慢.
+     */
+    private static boolean needSubqueryCount(String sql) {
+        return SUBQUERY_COUNT_PATTERN.matcher(sql).find();
     }
 
     /**
@@ -265,6 +297,10 @@ public class PageInterceptor implements Interceptor {
      */
     private String fallbackBuildCountSql(String sql) {
         sql = sql.replaceAll("[\\s]+", " ").trim();
+        // 分组、HAVING、DISTINCT 时直接替换为 COUNT(1) 会得到错误结果，改为包装子查询
+        if (needSubqueryCount(sql)) {
+            return "SELECT COUNT(1) FROM (" + sql + ") mybatis_count_table";
+        }
         int fromIdx = sql.toLowerCase().indexOf(" from ");
         if (fromIdx == -1) {
             return "SELECT COUNT(1) FROM (" + sql + ") mybatis_count_table";

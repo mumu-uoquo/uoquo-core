@@ -80,6 +80,25 @@ public class PageList<E> extends ArrayList<E> {
      * 分页结束行.
      */
     private transient int endRow;
+
+    /**
+     * 是否为游标分页（不使用偏移量，SQL 的 WHERE 条件由业务层自行拼接游标）.
+     */
+    private transient boolean cursor;
+
+    /**
+     * 创建游标分页对象（不统计总数，不使用偏移量）.<br>
+     * 插件会按 {@code pageSize + 1} 生成 LIMIT，多出的一条用于判断是否有下一页。
+     * 业务 SQL 必须包含 ORDER BY，并自行拼接游标条件（如 {@code id > #{afterId}}）。
+     * @param pageSize 每页数据量
+     * @param <E>      元素类型
+     * @return 游标分页对象
+     */
+    public static <E> PageList<E> newCursor(int pageSize) {
+        PageList<E> page = new PageList<E>(1, pageSize, false);
+        page.cursor = true;
+        return page;
+    }
     
     public PageList() {
         super();
@@ -205,6 +224,13 @@ public class PageList<E> extends ArrayList<E> {
 
     public int getPages() {
         return pages;
+    }
+
+    /**
+     * 是否为游标分页.
+     */
+    public boolean isCursor() {
+        return cursor;
     }
 
     public boolean isCount() {

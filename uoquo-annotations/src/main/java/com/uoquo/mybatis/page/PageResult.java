@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * 描述：分页返回对象. <br>
@@ -71,6 +72,12 @@ public class PageResult<E> {
     private boolean nextPage = false;
 
     /**
+     * 下一页游标（仅游标分页有值，为本页最后一条记录的游标值）.
+     */
+    @Schema(name = "nextCursor", description = "下一页游标，仅游标分页使用；没有下一页时为空")
+    private String nextCursor;
+
+    /**
      * 数据集（继承父类）.
      */
     @Schema(name = "result", description = "数据集")
@@ -107,10 +114,36 @@ public class PageResult<E> {
         }
     }
 
+    /**
+     * 封装结果集.<br>
+     * 注意：
+     * <ul>
+     *   <li>传入 {@link PageList} 时，分页信息（总数、是否有下一页）取自 PageList，模糊分页时 total 为 -1（表示未统计）。</li>
+     *   <li>传入普通 List 时，视为完整、未分页的结果集，total 为条数，nextPage 为 false。
+     *   分页查询结果（如 limit 截取后的数据）不要用此方法，应使用 PageList 或 {@link #ofCursor(PageList, Function)}。</li>
+     * </ul>
+     */
     public static <E> PageResult<E> of(List<? extends E> list) {
         return new PageResult<E>(list);
     }
 
+    /**
+     * 用原分页对象的分页信息，封装转换后的数据.<br>
+     * 典型场景：查询结果需要转换为 DTO 时，用原 {@link PageList} 保留页码、总数和是否有下一页等信息，
+     * 只替换数据内容。<br>
+     * 注意：
+     * <ul>
+     *   <li>分页信息（pageNum、pageSize、total、pages、prevPage、nextPage）全部取自 page，与 data 的条数无关。</li>
+     *   <li>page 为模糊分页时，total 为 -1（表示未统计），pages 为 0。</li>
+     *   <li>不会设置 nextCursor，游标分页请使用 {@link #ofCursor(PageList, Function)}。</li>
+     * </ul>
+     *
+     * @param page 原分页对象，提供分页信息
+     * @param data 转换后的数据（一般与 page 的记录一一对应）
+     * @param <E>  转换后的元素类型
+     * @param <T>  原分页对象的元素类型
+     * @return 分页结果
+     */
     public static <E, T> PageResult<E> of(PageList<T> page, List<? extends E> data) {
         PageResult<E> result = new PageResult<E>(data);
         result.pageNum  = page.getPageNum();
@@ -119,6 +152,35 @@ public class PageResult<E> {
         result.pages = page.getPages();
         result.prevPage = page.hasPrevPage();
         result.nextPage = page.hasNextPage();
+        return result;
+    }
+
+    /**
+     * 封装游标分页查询结果（由 app-core 的 PageHelper.startCursor 产生的 PageList）.<br>
+     * PageList 已经去掉多出的一条，是否有下一页取自 {@link PageList#hasNextPage()}。
+     * 游标分页不统计总数，因此 total 为 -1，pages 为 0。
+     *
+     * @param page     游标分页结果
+     * @param cursorOf 从记录中取出游标值的函数，返回值可以是 String、Long、Integer 等任意类型（如雪花 ID、数据库自增 ID），
+     *                 最终统一用 {@link String#valueOf(Object)} 转为字符串返回。返回 null 时 nextCursor 为 null
+     * @param <E>      记录类型
+     * @return 分页结果
+     */
+    public static <E> PageResult<E> ofCursor(PageList<E> page, Function<? super E, ?> cursorOf) {
+        PageResult<E> result = new PageResult<E>();
+        result.pageSize = page.getPageSize();
+        result.size = page.size();
+        result.total = -1;
+        result.pages = 0;
+        result.prevPage = false;
+        result.nextPage = page.hasNextPage();
+        result.result.addAll(page);
+        if (result.nextPage && !page.isEmpty()) {
+            Object cursor = cursorOf.apply(page.get(page.size() - 1));
+            result.nextCursor = cursor == null ? null : String.valueOf(cursor);
+        } else {
+            result.nextCursor = null;
+        }
         return result;
     }
 
@@ -185,6 +247,14 @@ public class PageResult<E> {
         this.nextPage = nextPage;
     }
 
+    public String getNextCursor() {
+        return nextCursor;
+    }
+
+    public void setNextCursor(String nextCursor) {
+        this.nextCursor = nextCursor;
+    }
+
     public List<E> getResult() {
         return result;
     }
@@ -208,6 +278,7 @@ public class PageResult<E> {
         sb.append("\"pages\":").append(this.pages).append(",");
         sb.append("\"prevPage\":").append(this.prevPage).append(",");
         sb.append("\"nextPage\":").append(this.nextPage).append(",");
+        sb.append("\"nextCursor\":").append(this.nextCursor == null ? "null" : "\"" + this.nextCursor + "\"").append(",");
         sb.append("\"result\":").append(this.result.toString());
         sb.append("}");
         return sb.toString();

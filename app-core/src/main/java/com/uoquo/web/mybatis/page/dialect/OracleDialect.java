@@ -42,7 +42,7 @@ public class OracleDialect extends Dialect {
         sqlBuilder.append(sql);
         sqlBuilder.append(" ) TMP_PAGE WHERE ROWNUM <= ").append(page.getEndRow());
         if (page.getBgnRow() > 0) {
-            sqlBuilder.append(" ) WHERE ROW_ID > ").append(page.getBgnRow());
+            sqlBuilder.append(" ) WHERE ROW_NUM > ").append(page.getBgnRow());
         }
         
         // 拼接 for update

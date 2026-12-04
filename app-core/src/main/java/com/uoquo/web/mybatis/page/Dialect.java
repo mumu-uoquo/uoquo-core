@@ -24,7 +24,9 @@ import org.apache.ibatis.cache.CacheKey;
 public abstract class Dialect {
     
     /**
-     * 实际拼装分页部分.
+     * 实际拼装分页部分.<br>
+     * 游标模式（{@link PageList#isCursor()} 为 true）下 bgnRow 恒为 0，page 的 endRow 为 pageSize + 1，
+     * 因此方言只需按"无偏移量、取 endRow 条"拼装即可，无需单独实现游标分支.
      * @param sql      SQL语句
      * @param page     分页对象
      * @param cacheKey 缓存对象
