@@ -8,6 +8,7 @@ package com.uoquo.utils;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -278,10 +279,11 @@ public class FileUtil {
         } else if (!Files.isRegularFile(src)) {
             throw new IllegalArgumentException(String.format("源文件[%s]不是有效的文件！", src.toAbsolutePath()));
         }
-        if (Files.exists(dest)) {
-            if (!overlay) {
-                throw new IllegalArgumentException(String.format("目标文件[%s]已经存在！", dest.toAbsolutePath()));
-            }
+        if (!overlay && Files.exists(dest)) {
+            throw new IllegalArgumentException(String.format("目标文件[%s]已经存在！", dest.toAbsolutePath()));
+        }
+        // 目标是目录时，REPLACE_EXISTING 无法覆盖，需要先删除；普通文件由 REPLACE_EXISTING 直接覆盖
+        if (Files.isDirectory(dest)) {
             delete(dest);
         }
         try {
@@ -311,12 +313,7 @@ public class FileUtil {
      * 将内容追加写入文件（Path API）.
      */
     public static boolean write(Path file, String data) {
-        try {
-            return write(file, data.getBytes(StandardCharsets.UTF_8), true);
-        } catch (Exception e) {
-            log.warn("can't write data [{}] to file [{}] as UTF-8.", data, file.toAbsolutePath(), e);
-            return write(file, data.getBytes(), true);
-        }
+        return write(file, data.getBytes(StandardCharsets.UTF_8), true);
     }
 
     /**
@@ -333,20 +330,30 @@ public class FileUtil {
      * 将内容写入文件（Path API）.
      */
     public static boolean write(Path file, byte[] data, boolean append) {
-        Path parent = file.getParent();
         try {
-            if (parent != null) {
+            try {
+                writeBytes(file, data, append);
+            } catch (NoSuchFileException e) {
+                // 只有父目录不存在时才创建目录并重试，正常写入不再每次都检查目录
+                Path parent = file.getParent();
+                if (parent == null) {
+                    throw e;
+                }
                 Files.createDirectories(parent);
-            }
-            if (append) {
-                Files.write(file, data, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            } else {
-                Files.write(file, data, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                writeBytes(file, data, append);
             }
             return true;
         } catch (Exception e) {
-            log.warn("can't write data [{}] to file [{}].", StringUtil.byte2hex(data), file.toAbsolutePath(), e);
+            log.warn("can't write {} bytes to file [{}].", data.length, file.toAbsolutePath(), e);
             return false;
+        }
+    }
+
+    private static void writeBytes(Path file, byte[] data, boolean append) throws IOException {
+        if (append) {
+            Files.write(file, data, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } else {
+            Files.write(file, data, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         }
     }
 
