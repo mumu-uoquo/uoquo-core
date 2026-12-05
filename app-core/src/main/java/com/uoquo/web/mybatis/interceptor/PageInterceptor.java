@@ -219,7 +219,9 @@ public class PageInterceptor implements Interceptor {
                 if (page.hasCursor()) {
                     // 游标条件位于 WHERE 末尾，之后没有其他参数，因此追加为最后一个参数
                     parameterMappings = new ArrayList<>(parameterMappings);
-                    parameterMappings.add(new ParameterMapping.Builder(configuration, CURSOR_VALUE_KEY, String.class).build());
+                    // 按游标值的实际类型绑定（String、Long、Integer 等），由 MyBatis 选择对应的 TypeHandler
+                    parameterMappings.add(new ParameterMapping.Builder(configuration, CURSOR_VALUE_KEY,
+                            page.getCursorValue().getClass()).build());
                     extraParameters.put(CURSOR_VALUE_KEY, page.getCursorValue());
                 }
             } else if (!ORDER_BY_PATTERN.matcher(sql).find()) {

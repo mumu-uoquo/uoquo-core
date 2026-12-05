@@ -136,7 +136,7 @@ public class PageHelper {
      * @return 游标分页对象
      */
     public static <E> PageList<E> startCursor(int pageSize, SortOrder sort, CursorDirection direction,
-                                              String cursorValue) {
+                                              Object cursorValue) {
         return startCursor(pageSize, sort, direction, cursorValue, null);
     }
 
@@ -145,7 +145,7 @@ public class PageHelper {
      * 插件会改写 SQL：在顶层 WHERE 中追加 {@code (原条件) AND 游标列 比较符 ?}，并追加 {@code ORDER BY 游标列 排序方向}，
      * 最后按方言生成 LIMIT。游标值以参数形式绑定，不拼接进 SQL。<br>
      * 注入模式下，SQL 最外层的 ORDER BY 和 LIMIT 会被忽略并记录警告，排序与分页由插件生成；GROUP BY、HAVING、DISTINCT、UNION 会直接报错。
-     * 不支持的写法请使用声明式模式 {@link #startCursor(int, SortOrder, CursorDirection, String)}。
+     * 不支持的写法请使用声明式模式 {@link #startCursor(int, SortOrder, CursorDirection, Object)}。
      * @param pageSize     每页数据量
      * @param sort         基准排序（展示顺序）
      * @param direction    翻页方向
@@ -154,7 +154,7 @@ public class PageHelper {
      * @return 游标分页对象
      */
     public static <E> PageList<E> startCursor(int pageSize, SortOrder sort, CursorDirection direction,
-                                              String cursorValue, String cursorColumn) {
+                                              Object cursorValue, String cursorColumn) {
         clearPage();
         PageList<E> page = PageList.newCursor(pageSize, sort, direction, cursorValue, cursorColumn);
         setPage(page);

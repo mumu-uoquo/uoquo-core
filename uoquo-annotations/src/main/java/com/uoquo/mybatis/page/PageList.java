@@ -105,7 +105,7 @@ public class PageList<E> extends ArrayList<E> {
     /**
      * 游标值（为空表示首页，没有游标条件）.
      */
-    private transient String cursorValue;
+    private transient Object cursorValue;
 
     /**
      * 创建游标分页对象（不统计总数，不使用偏移量）.<br>
@@ -124,14 +124,14 @@ public class PageList<E> extends ArrayList<E> {
      * @return 游标分页对象
      */
     public static <E> PageList<E> newCursor(int pageSize, SortOrder sort, CursorDirection direction,
-                                            String cursorValue, String cursorColumn) {
+                                            Object cursorValue, String cursorColumn) {
         PageList<E> page = new PageList<E>(1, pageSize, false);
         page.cursor = true;
         page.cursorSort = (sort == null) ? SortOrder.ASC : sort;
         page.cursorDirection = (direction == null) ? CursorDirection.NEXT : direction;
         page.cursorColumn = cursorColumn;
         // 空字符串视为首页（无游标）
-        page.cursorValue = (cursorValue == null || cursorValue.isEmpty()) ? null : cursorValue;
+        page.cursorValue = (cursorValue == null || "".equals(cursorValue)) ? null : cursorValue;
         // 注入模式下向前翻页需要游标值来生成 WHERE 条件；声明式模式由业务 SQL 自行处理
         if (cursorColumn != null && page.cursorDirection == CursorDirection.PREV && page.cursorValue == null) {
             throw new IllegalArgumentException("注入模式下向前翻页必须提供游标值（prevCursor）");
@@ -303,7 +303,7 @@ public class PageList<E> extends ArrayList<E> {
     /**
      * 游标值，首页时为空.
      */
-    public String getCursorValue() {
+    public Object getCursorValue() {
         return cursorValue;
     }
 
