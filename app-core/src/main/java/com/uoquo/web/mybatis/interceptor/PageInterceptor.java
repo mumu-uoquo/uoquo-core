@@ -8,6 +8,7 @@ import com.uoquo.web.mybatis.page.Dialect;
 import com.uoquo.web.mybatis.page.MSUtils;
 import com.uoquo.web.mybatis.page.PageHelper;
 import com.uoquo.mybatis.page.PageList;
+import com.uoquo.web.mybatis.sqlparser.CursorSqlRewriter;
 import com.uoquo.web.mybatis.sqlparser.SqlDeParser;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
@@ -71,7 +72,37 @@ public class PageInterceptor implements Interceptor {
      */
     private static final Pattern ORDER_BY_PATTERN = Pattern.compile("(?i)\\border\\s+by\\b");
 
+    /**
+     * 注入模式下游标值的参数名
+     */
+    private static final String CURSOR_VALUE_KEY = "__cursorValue";
+
+    /**
+     * 声明式模式下注入到参数 Map 的比较符与排序方向
+     */
+    private static final String CURSOR_OP_KEY = "cursorOp";
+    private static final String CURSOR_ORDER_KEY = "cursorOrder";
+
     private volatile Dialect dialect;
+
+    /**
+     * 声明式游标：复制参数 Map 并注入 cursorOp、cursorOrder.<br>
+     * 参数必须是 Map，且业务参数中不能使用这两个保留名称。
+     */
+    @SuppressWarnings("unchecked")
+    private Object withCursorKeywords(PageList<?> page, Object parameter) {
+        if (!(parameter instanceof Map)) {
+            throw new IllegalStateException("声明式游标分页的参数必须是 Map，以便注入 cursorOp、cursorOrder");
+        }
+        Map<String, Object> source = (Map<String, Object>) parameter;
+        if (source.containsKey(CURSOR_OP_KEY) || source.containsKey(CURSOR_ORDER_KEY)) {
+            throw new IllegalStateException("参数中不能使用保留名称 cursorOp、cursorOrder，它们由游标分页自动注入");
+        }
+        Map<String, Object> copy = new HashMap<>(source);
+        copy.put(CURSOR_OP_KEY,    page.getCursorOperator());
+        copy.put(CURSOR_ORDER_KEY, page.getCursorOrder().name());
+        return copy;
+    }
 
     @Override
     public Object intercept(Invocation invocation) throws Throwable {
@@ -152,6 +183,12 @@ public class PageInterceptor implements Interceptor {
         RowBounds rowBounds = (RowBounds) args[2];
         ResultHandler<?> resultHandler = (ResultHandler<?>) args[3];
 
+        // 声明式游标：把 cursorOp、cursorOrder 放入参数 Map。必须在 getBoundSql 之前完成，因为 ${} 在此时解析
+        if (args.length == 4 && page.isCursor() && page.getCursorColumn() == null) {
+            parameter = withCursorKeywords(page, parameter);
+            args[1] = parameter;
+        }
+
         CacheKey cacheKey;
         BoundSql boundSql;
         if (args.length == 4) {
@@ -163,10 +200,6 @@ public class PageInterceptor implements Interceptor {
         }
 
         Configuration configuration = ms.getConfiguration();
-        // 游标分页没有排序时，翻页结果不可靠，直接报错
-        if (page.isCursor() && !ORDER_BY_PATTERN.matcher(boundSql.getSql()).find()) {
-            throw new IllegalStateException("游标分页的 SQL 必须包含 ORDER BY（排序字段需唯一）: " + ms.getId());
-        }
         Map<String, Object> additionalParameters = getAdditionalParameters(boundSql);
 
         // 执行 count 查询
@@ -175,12 +208,33 @@ public class PageInterceptor implements Interceptor {
             page.setTotal(count);
         }
 
-        // 执行分页查询
-        String pageSql = dialect.getPageSql(boundSql.getSql().trim(), page, cacheKey);
-        BoundSql pageBoundSql = new BoundSql(configuration, pageSql, boundSql.getParameterMappings(), parameter);
-        copyAdditionalParameters(pageBoundSql, additionalParameters);
+        // 游标分页：注入模式由插件改写 SQL；声明式模式要求业务 SQL 自行写 ORDER BY
+        String sql = boundSql.getSql().trim();
+        List<ParameterMapping> parameterMappings = boundSql.getParameterMappings();
+        Map<String, Object> extraParameters = new HashMap<>(additionalParameters);
+        if (page.isCursor()) {
+            if (page.getCursorColumn() != null) {
+                sql = CursorSqlRewriter.rewrite(sql, page.getCursorColumn(), page.hasCursor(),
+                        page.getCursorOperator(), page.getCursorOrder().name());
+                if (page.hasCursor()) {
+                    // 游标条件位于 WHERE 末尾，之后没有其他参数，因此追加为最后一个参数
+                    parameterMappings = new ArrayList<>(parameterMappings);
+                    parameterMappings.add(new ParameterMapping.Builder(configuration, CURSOR_VALUE_KEY, String.class).build());
+                    extraParameters.put(CURSOR_VALUE_KEY, page.getCursorValue());
+                }
+            } else if (!ORDER_BY_PATTERN.matcher(sql).find()) {
+                throw new IllegalStateException("游标分页（声明式）的 SQL 必须包含 ORDER BY（排序字段需唯一）: " + ms.getId());
+            }
+        }
 
-        List<?> list = executor.query(ms, parameter, RowBounds.DEFAULT, resultHandler, cacheKey, pageBoundSql);
+        // 执行分页查询
+        String pageSql = dialect.getPageSql(sql, page, cacheKey);
+        BoundSql pageBoundSql = new BoundSql(configuration, pageSql, parameterMappings, parameter);
+        copyAdditionalParameters(pageBoundSql, extraParameters);
+        // 分页 SQL 与游标值已经变化，必须基于分页后的 BoundSql 生成缓存 key，否则不同页可能命中同一份缓存
+        CacheKey pageCacheKey = executor.createCacheKey(ms, parameter, RowBounds.DEFAULT, pageBoundSql);
+
+        List<?> list = executor.query(ms, parameter, RowBounds.DEFAULT, resultHandler, pageCacheKey, pageBoundSql);
         setPageResult(page, list);
         return page;
     }

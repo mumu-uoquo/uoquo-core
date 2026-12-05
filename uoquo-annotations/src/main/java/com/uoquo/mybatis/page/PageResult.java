@@ -72,6 +72,12 @@ public class PageResult<E> {
     private boolean nextPage = false;
 
     /**
+     * 上一页游标（仅游标分页有值，为本页第一条记录的游标值）.
+     */
+    @Schema(name = "prevCursor", description = "上一页游标，仅游标分页使用；没有上一页时为空")
+    private String prevCursor;
+
+    /**
      * 下一页游标（仅游标分页有值，为本页最后一条记录的游标值）.
      */
     @Schema(name = "nextCursor", description = "下一页游标，仅游标分页使用；没有下一页时为空")
@@ -172,14 +178,19 @@ public class PageResult<E> {
         result.size = page.size();
         result.total = -1;
         result.pages = 0;
-        result.prevPage = false;
+        result.prevPage = page.hasPrevPage();
         result.nextPage = page.hasNextPage();
         result.result.addAll(page);
-        if (result.nextPage && !page.isEmpty()) {
-            Object cursor = cursorOf.apply(page.get(page.size() - 1));
-            result.nextCursor = cursor == null ? null : String.valueOf(cursor);
-        } else {
-            result.nextCursor = null;
+        // 先判断是否有上一页、下一页，只有对应方向存在时才填充游标：prevCursor 取第一条，nextCursor 取最后一条
+        if (!page.isEmpty()) {
+            if (result.prevPage) {
+                Object first = cursorOf.apply(page.get(0));
+                result.prevCursor = (first == null) ? null : String.valueOf(first);
+            }
+            if (result.nextPage) {
+                Object last = cursorOf.apply(page.get(page.size() - 1));
+                result.nextCursor = (last == null) ? null : String.valueOf(last);
+            }
         }
         return result;
     }
@@ -247,6 +258,14 @@ public class PageResult<E> {
         this.nextPage = nextPage;
     }
 
+    public String getPrevCursor() {
+        return prevCursor;
+    }
+
+    public void setPrevCursor(String prevCursor) {
+        this.prevCursor = prevCursor;
+    }
+
     public String getNextCursor() {
         return nextCursor;
     }
@@ -278,6 +297,7 @@ public class PageResult<E> {
         sb.append("\"pages\":").append(this.pages).append(",");
         sb.append("\"prevPage\":").append(this.prevPage).append(",");
         sb.append("\"nextPage\":").append(this.nextPage).append(",");
+        sb.append("\"prevCursor\":").append(this.prevCursor == null ? "null" : "\"" + this.prevCursor + "\"").append(",");
         sb.append("\"nextCursor\":").append(this.nextCursor == null ? "null" : "\"" + this.nextCursor + "\"").append(",");
         sb.append("\"result\":").append(this.result.toString());
         sb.append("}");

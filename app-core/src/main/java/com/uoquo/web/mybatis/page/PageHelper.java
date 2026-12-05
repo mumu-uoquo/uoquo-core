@@ -5,7 +5,9 @@
 
 package com.uoquo.web.mybatis.page;
 
+import com.uoquo.mybatis.page.CursorDirection;
 import com.uoquo.mybatis.page.PageList;
+import com.uoquo.mybatis.page.SortOrder;
 import com.uoquo.web.mybatis.page.dialect.MySQLDialect;
 import com.uoquo.web.mybatis.page.dialect.OracleDialect;
 
@@ -39,10 +41,10 @@ import org.apache.ibatis.mapping.MappedStatement;
  *   <li><b>游标分页</b>（不统计总数，不使用偏移量）<br>
  *   适用：深分页、数据持续变化（如新增、删除频繁）的列表，以及"加载更多"、按顺序遍历等场景。
  *   用游标代替偏移量可以避免重复或漏数据，性能也不随页码变深而下降。<br>
- *   调用：PageHelper.startCursor(pageSize);<br>
- *   实现：插件统一按 LIMIT pageSize + 1 生成语句（由方言翻译为具体数据库语法），
- *   WHERE 游标条件（如 {@code AND id > #{afterId}}）和 ORDER BY 由业务 SQL 提供。
- *   业务 SQL 必须有唯一且有序的 ORDER BY，并且不能再传 limit 参数。
+ *   调用：PageHelper.startCursor(pageSize, sort, direction, cursorValue, cursorColumn)（注入模式）
+ *   或 PageHelper.startCursor(pageSize, sort, direction, cursorValue)（声明式模式）。sort 为展示顺序，direction 为相对于展示顺序的上一批或下一批。<br>
+ *   实现：插件统一按 LIMIT pageSize + 1 生成语句（由方言翻译为具体数据库语法）。注入模式下由插件追加游标条件和 ORDER BY；
+ *   声明式模式下业务 SQL 使用 ${cursorOp}、${cursorOrder} 自行拼接。两种模式都不能再传 limit 参数。
  *   total 为 -1，pages 为 0。业务层用 PageResult.ofCursor(page, cursorOf) 封装 nextPage 和 nextCursor。
  *   </li>
  * </ul>
@@ -116,22 +118,45 @@ public class PageHelper {
     }
 
     /**
-     * 开始游标分页，不执行 count 操作.<br>
-     * 插件统一按 {@code LIMIT pageSize + 1} 生成分页语句（由方言翻译成具体数据库语法）。<br>
-     * <b>注意：数据库实际返回 pageSize + 1 条，但返回给业务的结果最多 pageSize 条。</b>
-     * 多出的一条只用于判断是否有下一页（{@link PageList#hasNextPage()}），随后被裁掉，业务层拿到的 size 不会超过 pageSize。
-     * 业务 SQL 需要：
+     * 开始游标分页（声明式模式），不执行 count 操作.<br>
+     * 插件只负责生成分页部分：按 {@code LIMIT pageSize + 1} 查询（由方言翻译为具体数据库语法），
+     * 返回给业务的结果最多 pageSize 条，多出的一条只用于判断 hasNextPage。<br>
+     * 游标条件和排序由业务 SQL 自行提供，插件会把以下参数放入参数 Map（必须是 Map 类型）：
      * <ul>
-     *   <li>包含唯一且有序的 ORDER BY 字段；</li>
-     *   <li>自行拼接游标条件，如 {@code AND id > #{afterId}}；</li>
-     *   <li>不要再传 LIMIT 参数，否则会与插件生成的 LIMIT 重复。</li>
+     *   <li>{@code cursorOp}：比较符，由基准排序与翻页方向决定，只会是 {@code >} 或 {@code <}；</li>
+     *   <li>{@code cursorOrder}：实际排序方向，由基准排序与翻页方向决定，只会是 {@code ASC} 或 {@code DESC}。</li>
      * </ul>
-     * @param pageSize 每页数据量
+     * 业务 SQL 示例：{@code AND u.id ${cursorOp} #{afterId}} 与 {@code ORDER BY u.id ${cursorOrder}}。
+     * 首页需要用 {@code <if test="afterId != null">} 包住游标条件。
+     * @param pageSize  每页数据量
+     * @param sort      基准排序（展示顺序）
+     * @param direction 翻页方向：NEXT 为展示顺序中的下一批，PREV 为上一批
+     * @param cursorValue 游标值，首页传 null 或空字符串。仅用于判断是否有上一页（NEXT 时带了游标即有上一页），
+     *                    业务 SQL 的游标条件仍由业务自行传入
      * @return 游标分页对象
      */
-    public static <E> PageList<E> startCursor(int pageSize) {
+    public static <E> PageList<E> startCursor(int pageSize, SortOrder sort, CursorDirection direction,
+                                              String cursorValue) {
+        return startCursor(pageSize, sort, direction, cursorValue, null);
+    }
+
+    /**
+     * 开始游标分页（注入模式），不执行 count 操作.<br>
+     * 插件会改写 SQL：在顶层 WHERE 中追加 {@code (原条件) AND 游标列 比较符 ?}，并追加 {@code ORDER BY 游标列 排序方向}，
+     * 最后按方言生成 LIMIT。游标值以参数形式绑定，不拼接进 SQL。<br>
+     * 注入模式下，SQL 最外层的 ORDER BY 和 LIMIT 会被忽略并记录警告，排序与分页由插件生成；GROUP BY、HAVING、DISTINCT、UNION 会直接报错。
+     * 不支持的写法请使用声明式模式 {@link #startCursor(int, SortOrder, CursorDirection, String)}。
+     * @param pageSize     每页数据量
+     * @param sort         基准排序（展示顺序）
+     * @param direction    翻页方向
+     * @param cursorValue  游标值，首页传 null 或空字符串（不追加游标条件）；向前翻页必须提供
+     * @param cursorColumn 游标列，可带表别名，如 {@code u.id}
+     * @return 游标分页对象
+     */
+    public static <E> PageList<E> startCursor(int pageSize, SortOrder sort, CursorDirection direction,
+                                              String cursorValue, String cursorColumn) {
         clearPage();
-        PageList<E> page = PageList.newCursor(pageSize);
+        PageList<E> page = PageList.newCursor(pageSize, sort, direction, cursorValue, cursorColumn);
         setPage(page);
         return page;
     }
