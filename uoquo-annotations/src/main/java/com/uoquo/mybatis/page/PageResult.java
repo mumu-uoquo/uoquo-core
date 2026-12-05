@@ -196,6 +196,22 @@ public class PageResult<E> {
     }
 
     /**
+     * 用游标分页对象的分页信息，封装转换后的数据，并生成游标.<br>
+     * 典型场景：游标查询结果需要转换为 DTO 时使用，等价于 {@code ofCursor(PageList.of(page, data), cursorOf)}。<br>
+     * 游标由 data 中的元素计算，因此 cursorOf 应作用于转换后的 DTO。
+     *
+     * @param page     游标分页结果，提供分页信息（是否有上一页、下一页）
+     * @param data     转换后的数据（与 page 的记录一一对应）
+     * @param cursorOf 从转换后的记录中取出游标值的函数
+     * @param <E>      转换后的元素类型
+     * @param <T>      原分页对象的元素类型
+     * @return 分页结果
+     */
+    public static <E, T> PageResult<E> ofCursor(PageList<T> page, List<? extends E> data, Function<? super E, ?> cursorOf) {
+        return ofCursor(PageList.of(page, data), cursorOf);
+    }
+
+    /**
      * 返回一个空对象
      */
     public static <E> PageResult<E> empty() {
