@@ -33,10 +33,10 @@ public class PageRequest {
     @Schema(description = "每页数量（默认10条）")
     private int pageSize;
 
-    @Schema(description = "向后翻页的游标：上一页返回的 nextCursor。统一以字符串传输，避免 Long 类型 ID 在前端丢失精度")
+    @Schema(description = "向后翻页的游标（上一页的 nextCursor）")
     private String nextCursor;
 
-    @Schema(description = "向前翻页的游标：当前页返回的 prevCursor。统一以字符串传输，避免 Long 类型 ID 在前端丢失精度")
+    @Schema(description = "向前翻页的游标（当前页的 prevCursor）")
     private String prevCursor;
 
     public int getPageNum() {
