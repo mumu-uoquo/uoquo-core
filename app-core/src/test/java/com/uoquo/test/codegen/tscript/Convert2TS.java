@@ -290,6 +290,10 @@ public class Convert2TS implements ConvertInterface {
                 String beanName = bean.getName().substring(5, bean.getName().length() - 1);
                 ServiceBean bean2 = beanMap.get(beanName);
                 if (bean2 == null) {
+                    // List<String> 等基本类型集合无需生成 interface
+                    if (isPrimitiveType(beanName)) {
+                        return;
+                    }
                     throw new RuntimeException(String.format("[%s] 拆分为 [%s] 未找到对象", bean.getName(), beanName));
                 }
                 bean = bean2;
@@ -298,6 +302,10 @@ public class Convert2TS implements ConvertInterface {
                 String beanName = bean.getName().substring(4);
                 ServiceBean bean2 = beanMap.get(beanName);
                 if (bean2 == null) {
+                    // ListString 等基本类型集合无需生成 interface
+                    if (isPrimitiveType(beanName)) {
+                        return;
+                    }
                     throw new RuntimeException(String.format("[%s] 拆分为 [%s] 未找到对象", bean.getName(), beanName));
                 }
                 bean = bean2;
@@ -352,6 +360,19 @@ public class Convert2TS implements ConvertInterface {
         if (!subItems.isEmpty()) {
             writeBean(sb, subItems);
         }
+    }
+
+    private boolean isPrimitiveType(String type) {
+        if (type == null) {
+            return false;
+        }
+        String lower = type.toLowerCase();
+        return "string".equals(lower) || "boolean".equals(lower) || "void".equals(lower)
+                || "int".equals(lower) || "integer".equals(lower) || "long".equals(lower)
+                || "float".equals(lower) || "double".equals(lower) || "number".equals(lower)
+                || "byte".equals(lower) || "short".equals(lower) || "char".equals(lower)
+                || "object".equals(lower) || "any".equals(lower) || "blob".equals(lower)
+                || "file".equals(lower) || "binary".equals(lower);
     }
 
     private String formatType(String type) {
