@@ -10,12 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
+import java.util.*;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -153,6 +148,12 @@ public class License {
         /** 过期日期（格式 yyyyMMdd，如 20251231；由授权方设置；为 null 时表示永久有效）. */
         private Integer expiryDate;
 
+        /** 授权菜单ID列表 */
+        private List<String> menuIds;
+
+        /** 授权模块树（含下级） */
+        private List<LicenseModule> modules;
+
         public String getMachineCode()               { return machineCode;     }
         public void   setMachineCode(String v)       { machineCode = v;        }
 
@@ -172,7 +173,37 @@ public class License {
         public void   setTimestamp(Long v)           { timestamp = v;          }
 
         public Integer getExpiryDate()               { return expiryDate;      }
-        public void   setExpiryDate(Integer v)        { expiryDate = v;         }
+        public void   setExpiryDate(Integer v)       { expiryDate = v;         }
+
+        public List<String> getMenuIds()             { return menuIds;         }
+        public void setMenuIds(List<String> menuIds) { this.menuIds = menuIds; }
+
+        public List<LicenseModule> getModules()             { return modules;         }
+        public void setModules(List<LicenseModule> modules) { this.modules = modules; }
+    }
+
+    /**
+     * 授权模块树
+     */
+    public static class LicenseModule {
+
+        /** 模块ID */
+        private String id;
+
+        /** 模块名称 */
+        private String moduleName;
+
+        /** 下级模块列表 */
+        private List<LicenseModule> children = new ArrayList<>();
+
+        public String getId()                                 { return id;                    }
+        public void setId(String id)                          { this.id = id;                 }
+
+        public String getModuleName()                         { return moduleName;            }
+        public void setModuleName(String moduleName)          { this.moduleName = moduleName; }
+
+        public List<LicenseModule> getChildren()              { return children;              }
+        public void setChildren(List<LicenseModule> children) { this.children = children;     }
     }
 
     // -------------------------------------------------------------------------
