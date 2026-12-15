@@ -152,7 +152,7 @@ public class License {
         private List<String> menuIds;
 
         /** 授权模块树（含下级） */
-        private List<LicenseModule> modules;
+        private List<LicenseInfoModule> modules;
 
         public String getMachineCode()               { return machineCode;     }
         public void   setMachineCode(String v)       { machineCode = v;        }
@@ -178,14 +178,14 @@ public class License {
         public List<String> getMenuIds()             { return menuIds;         }
         public void setMenuIds(List<String> menuIds) { this.menuIds = menuIds; }
 
-        public List<LicenseModule> getModules()             { return modules;         }
-        public void setModules(List<LicenseModule> modules) { this.modules = modules; }
+        public List<LicenseInfoModule> getModules()             { return modules;         }
+        public void setModules(List<LicenseInfoModule> modules) { this.modules = modules; }
     }
 
     /**
      * 授权模块树
      */
-    public static class LicenseModule {
+    public static class LicenseInfoModule {
 
         /** 模块ID */
         private String id;
@@ -194,16 +194,16 @@ public class License {
         private String moduleName;
 
         /** 下级模块列表 */
-        private List<LicenseModule> children = new ArrayList<>();
+        private List<LicenseInfoModule> children = new ArrayList<>();
 
-        public String getId()                                 { return id;                    }
-        public void setId(String id)                          { this.id = id;                 }
+        public String getId()                        { return id;                    }
+        public void setId(String id)                 { this.id = id;                 }
 
-        public String getModuleName()                         { return moduleName;            }
-        public void setModuleName(String moduleName)          { this.moduleName = moduleName; }
+        public String getModuleName()                { return moduleName;            }
+        public void setModuleName(String moduleName) { this.moduleName = moduleName; }
 
-        public List<LicenseModule> getChildren()              { return children;              }
-        public void setChildren(List<LicenseModule> children) { this.children = children;     }
+        public List<LicenseInfoModule> getChildren()              { return children;          }
+        public void setChildren(List<LicenseInfoModule> children) { this.children = children; }
     }
 
     // -------------------------------------------------------------------------
