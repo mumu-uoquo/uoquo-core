@@ -91,6 +91,17 @@ public class License {
     private static final String LICENSE_FILE = Config.APP_PATH + "/config/license.dat";
     private static final Path LICENSE_PATH = Path.of(LICENSE_FILE);
 
+    /**
+     * 缓存锁：保护 {@link #cachedPlainText} 的读写，并保证 save 的写文件与缓存清空是原子的。
+     */
+    private static final Object CACHE_LOCK = new Object();
+
+    /**
+     * 已解密并通过机器码校验的授权 JSON 明文；为 null 表示未缓存，下次 load 时从文件重新读取。
+     * <p>缓存明文而非对象：每次 load 都重新反序列化，调用方拿到的是独立对象，修改它不会影响缓存。</p>
+     */
+    private static String cachedPlainText;
+
     static {
         synchronized (License.class) {
             log.info("license file path: {}", LICENSE_FILE);
@@ -256,8 +267,11 @@ public class License {
         // 1. 解析并校验授权内容
         parse(encryptedContent);
 
-        // 2. 校验通过，写入密文
-        writeToFile(LICENSE_FILE, encryptedContent);
+        // 2. 校验通过，写入密文并清空缓存。两步放在同一把锁内，避免 load 在写入前缓存到旧内容。
+        synchronized (CACHE_LOCK) {
+            writeToFile(LICENSE_FILE, encryptedContent);
+            cachedPlainText = null;
+        }
         log.info("writeLicense: license written to [{}]", LICENSE_FILE);
     }
 
@@ -297,19 +311,10 @@ public class License {
             throw new IllegalArgumentException("clazz 不能为 null");
         }
 
-        String plainText;
-        try {
-            plainText = RSA.decryptByPublicKey(encryptedContent.trim(), PUBLIC_KEY);
-        } catch (GeneralSecurityException | IOException e) {
-            log.error("parseLicense: RSA decrypt failed.", e);
-            throw new RuntimeException("授权内容解密失败，请确认授权文本来源正确。", e);
-        }
-
-        T licenseInfo = JsonUtil.deserialize(plainText, clazz);
-        if (licenseInfo == null) {
-            throw new IllegalStateException("授权内容格式非法，无法解析为 JSON。");
-        }
+        String plainText = decryptToPlainText(encryptedContent);
+        T licenseInfo = deserializeLicense(plainText, clazz);
         verifyMachineInfo(licenseInfo);
+        verifyExpiry(licenseInfo);
         return licenseInfo;
     }
 
@@ -364,7 +369,33 @@ public class License {
      * @return 反序列化并校验通过的授权信息对象
      */
     private static <T extends LicenseInfo> T decryptAndVerify(Class<T> clazz) {
-        // 1. 读取授权文件
+        String plainText;
+        synchronized (CACHE_LOCK) {
+            // 未缓存时读取文件、解密并校验机器码，通过后缓存明文
+            if (cachedPlainText == null) {
+                String encryptedContent = readLicenseFile();
+                String text = decryptToPlainText(encryptedContent);
+                verifyMachineInfo(deserializeLicense(text, LicenseInfo.class));
+                cachedPlainText = text;
+            }
+            plainText = cachedPlainText;
+        }
+
+        // 每次都反序列化为目标类型，返回的对象与缓存无关
+        T licenseInfo = deserializeLicense(plainText, clazz);
+        // 过期时间依赖当前日期，缓存命中时也要重新校验，否则长时间运行的进程不会发现授权过期
+        verifyExpiry(licenseInfo);
+        return licenseInfo;
+    }
+
+    /**
+     * 读取授权文件并去除首尾空白.
+     *
+     * @return 授权文件中的密文内容，不为空
+     * @throws IllegalStateException 当文件不存在或内容为空时抛出
+     * @throws RuntimeException      当读取文件失败时抛出
+     */
+    private static String readLicenseFile() {
         if (!Files.exists(LICENSE_PATH)) {
             throw new IllegalStateException(
                     String.format("授权文件 [%s] 不存在，请联系程序提供商进行授权。", LICENSE_FILE));
@@ -382,8 +413,40 @@ public class License {
             throw new IllegalStateException(
                     String.format("授权文件 [%s] 内容为空，请联系程序提供商进行授权。", LICENSE_FILE));
         }
+        return encryptedContent;
+    }
 
-        return parse(encryptedContent, clazz);
+    /**
+     * 用公钥解密授权密文得到 JSON 明文.
+     *
+     * @param encryptedContent 授权密文（hex 字符串）
+     * @return 授权 JSON 明文
+     * @throws RuntimeException 当 RSA 解密失败时抛出
+     */
+    private static String decryptToPlainText(String encryptedContent) {
+        try {
+            return RSA.decryptByPublicKey(encryptedContent.trim(), PUBLIC_KEY);
+        } catch (GeneralSecurityException | IOException e) {
+            log.error("parseLicense: RSA decrypt failed.", e);
+            throw new RuntimeException("授权内容解密失败，请确认授权文本来源正确。", e);
+        }
+    }
+
+    /**
+     * 将授权 JSON 明文反序列化为指定类型.
+     *
+     * @param <T>       目标类型
+     * @param plainText 授权 JSON 明文
+     * @param clazz     目标类型
+     * @return 反序列化结果，不为 null
+     * @throws IllegalStateException 当 JSON 解析结果为空时抛出
+     */
+    private static <T extends LicenseInfo> T deserializeLicense(String plainText, Class<T> clazz) {
+        T licenseInfo = JsonUtil.deserialize(plainText, clazz);
+        if (licenseInfo == null) {
+            throw new IllegalStateException("授权内容格式非法，无法解析为 JSON。");
+        }
+        return licenseInfo;
     }
 
     /**
@@ -487,8 +550,16 @@ public class License {
         }
 
         log.debug("verifyMachineInfo: passed. name=[{}], port=[{}], machineCode=[{}]", current.getAppName(), current.getAppPort(), currentCode);
+    }
 
-        // ---- 校验过期时间（为 null 表示永久有效）----
+    /**
+     * 校验授权是否过期.
+     * <p>expiryDate 为 null 表示永久有效。</p>
+     *
+     * @param licenseInfo 已反序列化的授权信息对象
+     * @throws IllegalStateException 当授权已过期时抛出
+     */
+    private static void verifyExpiry(LicenseInfo licenseInfo) {
         Integer expiryDate = licenseInfo.getExpiryDate();
         if (expiryDate != null) {
             // 将当前日期格式化为 yyyyMMdd 整数后直接比较，语义清晰且无时区偏差
