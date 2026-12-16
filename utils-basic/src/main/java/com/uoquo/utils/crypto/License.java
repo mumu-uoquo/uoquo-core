@@ -83,8 +83,8 @@ public class License {
     /**
      * 授权文件路径.
      */
-    private static final String LICENSE_FILE = Config.APP_PATH + "/config/license.dat";
-    private static final Path LICENSE_PATH = Path.of(LICENSE_FILE);
+    private static final String LICENSE_FILE;
+    private static final Path   LICENSE_PATH;
 
     /**
      * 缓存锁：保护 {@link #cachedPlainText} 的读写，并保证 save 的写文件与缓存清空是原子的。
@@ -99,6 +99,12 @@ public class License {
 
     static {
         synchronized (License.class) {
+            String dataPath = Config.getString("app.data-dir");
+            if (StringUtil.isNull(dataPath)) {
+                dataPath = Config.APP_PATH + "/config";
+            }
+            LICENSE_FILE = dataPath + "/license.dat";
+            LICENSE_PATH = Path.of(LICENSE_FILE);
             log.info("license file path: {}", LICENSE_FILE);
             try {
                 Path parent = LICENSE_PATH.getParent();
